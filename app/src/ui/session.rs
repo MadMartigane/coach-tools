@@ -1,6 +1,6 @@
 //! The session screen: the timer stopped on the ready screen until the hero
 //! Start starts it, then the countdown of the current phase, the hero
-//! Pause/Resume and two-tap Stop controls, and the progress strip.
+//! Pause/Resume, the two-tap Reset and Stop controls, and the progress strip.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,7 +20,7 @@ use crate::platform::theme::{
 };
 use crate::state::AppContext;
 use crate::ui::arm_confirmation;
-use crate::ui::icons::{IconPause, IconPlay, IconSquare, LogoMark};
+use crate::ui::icons::{IconPause, IconPlay, IconRotateCcw, IconSquare, LogoMark};
 
 /// How often the session is sampled, so cues and the countdown stay current.
 const TICK_INTERVAL_MILLIS: u64 = 250;
@@ -62,6 +62,8 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
     let visibility_listener = StoredValue::new(None::<WindowListenerHandle>);
     let pending_stop_reset = StoredValue::new(None::<TimeoutHandle>);
     let confirm_stop = RwSignal::new(false);
+    let pending_reset_disarm = StoredValue::new(None::<TimeoutHandle>);
+    let confirm_reset = RwSignal::new(false);
     let started = RwSignal::new(false);
 
     let tick = {
@@ -70,11 +72,7 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
         let timer = timer.clone();
         Rc::new(move || {
             if advance(&session, &ctx.sound, signals) == SessionState::Finished {
-                interval.update_value(|handle| {
-                    if let Some(handle) = handle.take() {
-                        handle.clear();
-                    }
-                });
+                clear_handle(interval);
                 ctx.finish_session(timer.clone(), total_duration);
             }
         })
@@ -144,22 +142,37 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
         }
     };
 
+    let reset = {
+        let session = Rc::clone(&session);
+        let ctx = ctx.clone();
+        move |_| {
+            if !started.get_untracked() {
+                return;
+            }
+            if confirm_reset.get_untracked() {
+                // Back to the ready screen the session opened on: clocks
+                // stopped, wake lock released, first phase at full length.
+                // The next Start tap runs the first-start path again.
+                confirm_reset.set(false);
+                clear_timeout(pending_reset_disarm);
+                clear_handle(interval);
+                remove_listener(visibility_listener);
+                ctx.wake_lock.release();
+                session.borrow_mut().reset();
+                started.set(false);
+                publish(&session.borrow(), signals);
+                set_theme_color(THEME_BG);
+            } else {
+                arm_confirmation(confirm_reset, pending_reset_disarm);
+            }
+        }
+    };
+
     on_cleanup(move || {
-        interval.update_value(|handle| {
-            if let Some(handle) = handle.take() {
-                handle.clear();
-            }
-        });
-        visibility_listener.update_value(|listener| {
-            if let Some(listener) = listener.take() {
-                listener.remove();
-            }
-        });
-        pending_stop_reset.update_value(|pending| {
-            if let Some(handle) = pending.take() {
-                handle.clear();
-            }
-        });
+        clear_handle(interval);
+        remove_listener(visibility_listener);
+        clear_timeout(pending_stop_reset);
+        clear_timeout(pending_reset_disarm);
         set_theme_color(THEME_BG);
     });
 
@@ -202,6 +215,18 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
                             } else {
                                 view! { <IconPlay /><span>{text}</span> }.into_any()
                             }
+                        }}
+                    </button>
+                    <button
+                        type="button"
+                        class="btn-phase-secondary btn-phase-reset"
+                        on:click=reset
+                        disabled=move || !started.get()
+                        aria-disabled=move || (!started.get()).to_string()
+                    >
+                        {move || {
+                            let text = reset_text(locale.get(), confirm_reset.get());
+                            view! { <IconRotateCcw /><span>{text}</span> }
                         }}
                     </button>
                     <button type="button" class="btn-phase-secondary" on:click=stop>
@@ -259,6 +284,12 @@ fn advance(
     for event in session.poll_signals() {
         sound.play(event.signal);
     }
+    publish(&session, signals)
+}
+
+/// Publishes the session state to `signals` and to the browser theme color
+/// without delivering any cue. Returns the state published.
+fn publish(session: &Session<BrowserClock>, signals: SessionSignals) -> SessionState {
     let state = session.state();
     let phase = session.current_phase();
     signals.state.set(state);
@@ -317,6 +348,44 @@ fn hero_text(locale: Locale, started: bool, state: SessionState) -> &'static str
     } else {
         catalog.pause
     }
+}
+
+/// The text of the Reset button: `reset`, then `confirm_reset` while the
+/// first tap is armed.
+fn reset_text(locale: Locale, armed: bool) -> &'static str {
+    let catalog = locale.catalog();
+    if armed {
+        catalog.confirm_reset
+    } else {
+        catalog.reset
+    }
+}
+
+/// Stops the repeating tick, if any.
+fn clear_handle(interval: StoredValue<Option<IntervalHandle>>) {
+    interval.update_value(|handle| {
+        if let Some(handle) = handle.take() {
+            handle.clear();
+        }
+    });
+}
+
+/// Removes the window listener, if any.
+fn remove_listener(listener: StoredValue<Option<WindowListenerHandle>>) {
+    listener.update_value(|listener| {
+        if let Some(listener) = listener.take() {
+            listener.remove();
+        }
+    });
+}
+
+/// Cancels the pending timeout, if any.
+fn clear_timeout(pending: StoredValue<Option<TimeoutHandle>>) {
+    pending.update_value(|pending| {
+        if let Some(handle) = pending.take() {
+            handle.clear();
+        }
+    });
 }
 
 /// The cycle shown in the progress row. Phases outside the work and rest
@@ -480,6 +549,16 @@ mod tests {
             screen_class(true, SessionState::Paused, None),
             "session-screen phase-paused"
         );
+    }
+
+    #[test]
+    fn reset_button_asks_for_a_second_tap() {
+        let french = locale_from_code(FRENCH_CODE).expect("French code is a known locale code");
+        let english = locale_from_code(ENGLISH_CODE).expect("English code is a known locale code");
+        assert_eq!(reset_text(french, false), "Réinitialiser");
+        assert_eq!(reset_text(french, true), "Confirmer");
+        assert_eq!(reset_text(english, false), "Reset");
+        assert_eq!(reset_text(english, true), "Confirm reset");
     }
 
     #[test]

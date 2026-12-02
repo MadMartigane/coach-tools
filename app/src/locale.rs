@@ -42,6 +42,8 @@ pub struct Catalog {
     pub resume: &'static str,
     pub stop: &'static str,
     pub confirm_stop: &'static str,
+    pub reset: &'static str,
+    pub confirm_reset: &'static str,
     pub elapsed: &'static str,
     pub total: &'static str,
     pub remaining: &'static str,
@@ -87,6 +89,8 @@ static FRENCH: Catalog = Catalog {
     resume: "Reprendre",
     stop: "Arrêter",
     confirm_stop: "Confirmer l'arrêt",
+    reset: "Réinitialiser",
+    confirm_reset: "Confirmer",
     elapsed: "Écoulé",
     total: "Total",
     remaining: "Restant",
@@ -132,6 +136,8 @@ static ENGLISH: Catalog = Catalog {
     resume: "Resume",
     stop: "Stop",
     confirm_stop: "Confirm stop",
+    reset: "Reset",
+    confirm_reset: "Confirm reset",
     elapsed: "Elapsed",
     total: "Total",
     remaining: "Remaining",
@@ -287,7 +293,7 @@ pub fn timer_summary(locale: Locale, timer: &Timer) -> String {
 mod tests {
     use super::*;
 
-    const CATALOG_KEY_COUNT: usize = 42;
+    const CATALOG_KEY_COUNT: usize = 44;
 
     fn locale(code: &str) -> Locale {
         locale_from_code(code).expect("supported locale code")

@@ -98,7 +98,7 @@ Control heights (minimums, width follows content unless stated):
 | `--size-hero`          | `96px` | Démarrer / Pause / Reprendre, full width minus `--space-4` |
 | `--size-hero-landscape`| `72px` | Same, in landscape                                    |
 | `--size-btn`           | `64px` | Standard buttons (Save, New timer)                   |
-| `--size-ghost`         | `56px` | Secondary (Modify, End session) and steppers         |
+| `--size-ghost`         | `56px` | Secondary (Modify, Reset, End session) and steppers  |
 | `--size-icon`          | `48px` | Icon buttons (back, delete), square                  |
 | `--size-row`           | `80px` | Timer list rows, whole row tappable                  |
 | `--size-tile-icon`     | `64px` | Tool mark inside a home tile |
@@ -116,7 +116,7 @@ steps instantly.
 
 ## 5. Component rules
 
-### Controls on a phase screen (Démarrer / Pause / Reprendre / Rejouer / Mes timers)
+### Controls on a phase screen (Démarrer / Pause / Reprendre / Réinitialiser / Arrêter / Rejouer / Mes timers)
 
 Fill with the phase's `-fg` token and label with the phase's `-bg` token
 (the control inverts the phase colours). Every pair already passes 4.5:1 and
@@ -127,6 +127,19 @@ The session screen opens stopped: the countdown shows the first phase at its
 full length, the shell stays on `--color-bg`/`--color-text` with the title
 "PRÊT", and the hero reads "Démarrer". That tap starts the session and is the
 gesture that unlocks the sound and acquires the wake lock.
+
+### Reset (session screen)
+
+- Placement: directly above Arrêter, below the hero. Same style as Arrêter:
+  `--size-ghost`, `--radius-md`, full width, phase-inverted fill and label,
+  icon `rotate-ccw` (`IconRotateCcw`) plus text label.
+- Two taps: "Réinitialiser", then "Confirmer" ("Reset", then "Confirm reset")
+  within 3s. The second tap returns the session to the ready screen: title
+  "PRÊT", hero "Démarrer", first phase at its full length, elapsed `00:00`,
+  shell colours. No cue sounds on reset; the next Démarrer tap unlocks the
+  sound and acquires the wake lock again.
+- Disabled on the ready screen (nothing to reset): `disabled` plus
+  `aria-disabled="true"`, so the controls never move when the session starts.
 
 ### Buttons on neutral screens
 
@@ -225,8 +238,15 @@ gesture that unlocks the sound and acquires the wake lock.
   session screen so the iPhone home indicator never overlaps the hero button
   or the progress strip.
 - Landscape (media query `orientation: landscape` with `max-height: 500px`):
-  header on top, countdown zone on the left (~60% width), controls stacked on
-  the right, progress strip full width at the bottom. No scroll at 568x320.
+  header on top, countdown zone on the left (~60% width), controls on the
+  right, progress strip full width at the bottom. No scroll at 568x320.
+  Controls: the hero on top, then Réinitialiser and Arrêter side by side on
+  one row (Réinitialiser first), each with its icon above its label
+  (`--space-1` gap and padding). Up to `--landscape-compact-max-height`
+  (`340px`) Réinitialiser is not shown: three controls do not fit there
+  without scrolling. Media queries repeat the pixel values of
+  `--landscape-max-height` and `--landscape-compact-max-height`, because
+  they cannot read custom properties.
 - Ready and Terminé screens reuse the session column structure on
   `--color-bg` and `--phase-done-bg`.
 - Verification matrix: portrait 360x640, 360x800, 390x844, 430x932;
