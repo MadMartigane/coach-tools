@@ -77,6 +77,16 @@ impl<C: Clock> Session<C> {
         }
     }
 
+    /// Returns the session to session time zero, paused, with every cue due
+    /// again: the first phase at its full length, as a new session before
+    /// Start. Works from any state; the clock keeps running untouched.
+    pub fn reset(&mut self) {
+        let now = self.clock.now();
+        self.pause_started_at = Some(now);
+        self.paused_seconds = now;
+        self.next_signal = 0;
+    }
+
     /// The phase in progress, or `None` once the session is finished.
     pub fn current_phase(&self) -> Option<PhaseView> {
         if self.state() == SessionState::Finished {
@@ -290,6 +300,99 @@ mod tests {
     }
 
     #[test]
+    fn reset_while_running_returns_to_the_first_phase_paused() {
+        let clock = SimulatedClock::new();
+        let mut session = Session::new(&walk_timer(), clock.clone()).expect("valid walk timer");
+
+        clock.advance(15);
+        assert_eq!(session.poll_signals().len(), 4);
+
+        session.reset();
+
+        assert_eq!(session.state(), SessionState::Paused);
+        assert_eq!(session.current_phase(), Some(preparation_view(10)));
+        assert_eq!(session.elapsed(), 0);
+        assert_eq!(session.remaining(), 45);
+
+        // Time stays frozen at zero until the next resume.
+        clock.advance(100);
+        assert_eq!(session.elapsed(), 0);
+        assert_eq!(session.current_phase(), Some(preparation_view(10)));
+        assert!(session.poll_signals().is_empty());
+    }
+
+    #[test]
+    fn reset_while_paused_returns_to_zero() {
+        let clock = SimulatedClock::new();
+        let mut session = Session::new(&walk_timer(), clock.clone()).expect("valid walk timer");
+
+        clock.advance(25);
+        session.pause();
+        clock.advance(30);
+
+        session.reset();
+
+        assert_eq!(session.state(), SessionState::Paused);
+        assert_eq!(session.current_phase(), Some(preparation_view(10)));
+        assert_eq!(session.elapsed(), 0);
+        assert_eq!(session.remaining(), 45);
+    }
+
+    #[test]
+    fn resume_after_reset_replays_every_cue_from_zero() {
+        let clock = SimulatedClock::new();
+        let mut session = Session::new(&walk_timer(), clock.clone()).expect("valid walk timer");
+
+        // Beeps at 7, 8, 9, the whistle at 10, the beep at 29, the bell at 30.
+        clock.advance(32);
+        assert_eq!(session.poll_signals().len(), 6);
+
+        session.reset();
+        clock.advance(7);
+        session.resume();
+
+        clock.advance(10);
+        assert_eq!(session.current_phase(), Some(work_view(20)));
+        assert_eq!(
+            session.poll_signals(),
+            vec![
+                countdown_beep(7),
+                countdown_beep(8),
+                countdown_beep(9),
+                whistle(10),
+            ]
+        );
+    }
+
+    #[test]
+    fn reset_after_finish_reopens_the_session() {
+        let clock = SimulatedClock::new();
+        let mut session = Session::new(&walk_timer(), clock.clone()).expect("valid walk timer");
+
+        clock.advance(60);
+        session.poll_signals();
+        assert_eq!(session.state(), SessionState::Finished);
+
+        session.reset();
+
+        assert_eq!(session.state(), SessionState::Paused);
+        assert_eq!(session.current_phase(), Some(preparation_view(10)));
+        assert_eq!(session.remaining(), 45);
+    }
+
+    #[test]
+    fn reset_of_an_empty_timer_stays_finished() {
+        let clock = SimulatedClock::new();
+        let mut session = Session::new(&empty_timer(), clock.clone()).expect("valid empty timer");
+
+        session.reset();
+
+        assert_eq!(session.state(), SessionState::Finished);
+        assert_eq!(session.current_phase(), None);
+        assert!(session.poll_signals().is_empty());
+    }
+
+    #[test]
     fn finished_session_reports_totals_and_no_phase() {
         let empty_clock = SimulatedClock::new();
         let mut empty = Session::new(&empty_timer(), empty_clock).expect("valid empty timer");
@@ -426,6 +529,67 @@ mod tests {
                 assert_finished(&session, total)?;
                 prop_assert!(session.poll_signals().is_empty());
             }
+        }
+
+        #[test]
+        fn reset_behaves_like_a_fresh_session(
+            timer in valid_timer(),
+            before in prop::collection::vec((0u64..=900, any::<bool>()), 0..20),
+            idle in 0u64..=900,
+            after in prop::collection::vec(0u64..=900, 0..20),
+        ) {
+            let clock = SimulatedClock::new();
+            let mut session = Session::new(&timer, clock.clone()).expect("valid generated timer");
+            for (seconds, toggle) in before {
+                if toggle {
+                    session.pause();
+                } else {
+                    session.resume();
+                }
+                clock.advance(seconds);
+                session.poll_signals();
+            }
+
+            session.reset();
+            clock.advance(idle);
+
+            let fresh_clock = SimulatedClock::new();
+            let mut fresh = Session::new(&timer, fresh_clock.clone()).expect("valid generated timer");
+            fresh.pause();
+
+            prop_assert_eq!(session.state(), fresh.state());
+            prop_assert_eq!(session.current_phase(), fresh.current_phase());
+            prop_assert_eq!(session.elapsed(), 0);
+            prop_assert_eq!(session.remaining(), timer.total_duration());
+
+            session.resume();
+            fresh.resume();
+            for seconds in after {
+                clock.advance(seconds);
+                fresh_clock.advance(seconds);
+                prop_assert_eq!(session.state(), fresh.state());
+                prop_assert_eq!(session.current_phase(), fresh.current_phase());
+                prop_assert_eq!(session.elapsed(), fresh.elapsed());
+                prop_assert_eq!(session.poll_signals(), fresh.poll_signals());
+            }
+        }
+
+        #[test]
+        fn every_cue_plays_once_after_a_reset(
+            timer in valid_timer(),
+            before in 0u64..=900,
+        ) {
+            let clock = SimulatedClock::new();
+            let mut session = Session::new(&timer, clock.clone()).expect("valid generated timer");
+            clock.advance(before);
+            session.poll_signals();
+
+            session.reset();
+            session.resume();
+            clock.advance(timer.total_duration());
+
+            prop_assert_eq!(session.poll_signals(), session.timeline().signals().to_vec());
+            prop_assert_eq!(session.state(), SessionState::Finished);
         }
 
         #[test]

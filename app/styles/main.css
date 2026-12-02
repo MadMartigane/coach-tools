@@ -74,6 +74,7 @@
   --size-progress-marker: 10px;
   --size-container-max: 560px;
   --landscape-max-height: 500px;
+  --landscape-compact-max-height: 340px;
 
   /* Motion */
   --motion-fast: 150ms;
@@ -365,6 +366,19 @@ body {
   border: none;
 }
 
+.lang-select {
+  min-height: var(--size-icon);
+  padding: 0 var(--space-3);
+  background: var(--color-surface-raised);
+  color: var(--color-text);
+  border: var(--border-thin) solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+
 /* Interactive states */
 
 button:active:not(:disabled) {
@@ -379,7 +393,8 @@ button[aria-disabled="true"] {
 }
 
 button:focus-visible,
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
@@ -721,6 +736,37 @@ input:focus-visible {
 
   .btn-phase-hero {
     min-height: var(--size-hero-landscape);
+  }
+}
+
+/* Landscape with room for three controls: Reset and Stop share one row under
+   the hero, Reset first, each with its icon above its label, so the controls
+   stay one hero plus one secondary row high. */
+
+@media (orientation: landscape) and (max-height: 500px) and (min-height: 341px) {
+  .session-controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .session-controls .btn-phase-hero {
+    grid-column: 1 / -1;
+  }
+
+  .session-controls .btn-phase-secondary {
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    text-align: center;
+  }
+}
+
+/* Landscape too short for a third control (568x320): Reset is not shown, the
+   controls keep the hero and Stop only. */
+
+@media (orientation: landscape) and (max-height: 340px) {
+  .btn-phase-reset {
+    display: none;
   }
 }
 

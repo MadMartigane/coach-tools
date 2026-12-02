@@ -1,6 +1,6 @@
 //! The session screen: the timer stopped on the ready screen until the hero
-//! Démarrer starts it, then the countdown of the current phase, the hero
-//! Pause/Resume and two-tap Stop controls, and the progress strip.
+//! Start starts it, then the countdown of the current phase, the hero
+//! Pause/Resume, the two-tap Reset and Stop controls, and the progress strip.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -9,10 +9,10 @@ use std::time::Duration;
 use leptos::prelude::*;
 use timer_core::{
     Phase, PhaseKind, PhaseView, Session, SessionState, Timer, format_duration, format_mm_ss,
-    phase_label,
 };
 use web_sys::VisibilityState;
 
+use crate::locale::{Locale, phase_label};
 use crate::platform::audio::SoundPlayer;
 use crate::platform::clock::BrowserClock;
 use crate::platform::theme::{
@@ -20,16 +20,10 @@ use crate::platform::theme::{
 };
 use crate::state::AppContext;
 use crate::ui::arm_confirmation;
-use crate::ui::icons::{IconPause, IconPlay, IconSquare, LogoMark};
+use crate::ui::icons::{IconPause, IconPlay, IconRotateCcw, IconSquare, LogoMark};
 
 /// How often the session is sampled, so cues and the countdown stay current.
 const TICK_INTERVAL_MILLIS: u64 = 250;
-
-/// Phase title shown while the session is paused.
-const PAUSED_PHASE_TITLE: &str = "PAUSE";
-
-/// Phase title shown before the user starts the session.
-const READY_PHASE_TITLE: &str = "PRÊT";
 
 /// The cycle number shown during the preparation, which precedes cycle 1.
 const FIRST_CYCLE: u32 = 1;
@@ -43,14 +37,14 @@ struct SessionSignals {
     remaining_total: RwSignal<u64>,
 }
 
-/// Shows `timer` stopped on the ready screen; the hero Démarrer button runs it.
+/// Shows `timer` stopped on the ready screen; the hero Start button runs it.
 #[component]
 pub fn SessionScreen(timer: Timer) -> impl IntoView {
     let ctx = expect_context::<AppContext>();
     let session = Rc::new(RefCell::new(
         Session::new(&timer, BrowserClock::new()).expect("saved timers are validated on load"),
     ));
-    // The session stays frozen at zero until the user taps Démarrer.
+    // The session stays frozen at zero until the user taps Start.
     session.borrow_mut().pause();
     let phases: Vec<Phase> = session.borrow().timeline().phases().to_vec();
     let total_duration = timer.total_duration();
@@ -68,6 +62,8 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
     let visibility_listener = StoredValue::new(None::<WindowListenerHandle>);
     let pending_stop_reset = StoredValue::new(None::<TimeoutHandle>);
     let confirm_stop = RwSignal::new(false);
+    let pending_reset_disarm = StoredValue::new(None::<TimeoutHandle>);
+    let confirm_reset = RwSignal::new(false);
     let started = RwSignal::new(false);
 
     let tick = {
@@ -76,11 +72,7 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
         let timer = timer.clone();
         Rc::new(move || {
             if advance(&session, &ctx.sound, signals) == SessionState::Finished {
-                interval.update_value(|handle| {
-                    if let Some(handle) = handle.take() {
-                        handle.clear();
-                    }
-                });
+                clear_handle(interval);
                 ctx.finish_session(timer.clone(), total_duration);
             }
         })
@@ -89,7 +81,7 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
     if advance(&session, &ctx.sound, signals) == SessionState::Finished {
         ctx.finish_session(timer.clone(), 0);
     } else {
-        // The ready screen keeps the shell theme; the Démarrer tap starts the
+        // The ready screen keeps the shell theme; the Start tap starts the
         // clocks and the session takes the phase colours from there.
         set_theme_color(THEME_BG);
     }
@@ -150,27 +142,49 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
         }
     };
 
+    let reset = {
+        let session = Rc::clone(&session);
+        let ctx = ctx.clone();
+        move |_| {
+            if !started.get_untracked() {
+                return;
+            }
+            if confirm_reset.get_untracked() {
+                // Back to the ready screen the session opened on: clocks
+                // stopped, wake lock released, first phase at full length.
+                // The next Start tap runs the first-start path again.
+                confirm_reset.set(false);
+                clear_timeout(pending_reset_disarm);
+                clear_handle(interval);
+                remove_listener(visibility_listener);
+                ctx.wake_lock.release();
+                session.borrow_mut().reset();
+                started.set(false);
+                publish(&session.borrow(), signals);
+                set_theme_color(THEME_BG);
+            } else {
+                arm_confirmation(confirm_reset, pending_reset_disarm);
+            }
+        }
+    };
+
     on_cleanup(move || {
-        interval.update_value(|handle| {
-            if let Some(handle) = handle.take() {
-                handle.clear();
-            }
-        });
-        visibility_listener.update_value(|listener| {
-            if let Some(listener) = listener.take() {
-                listener.remove();
-            }
-        });
-        pending_stop_reset.update_value(|pending| {
-            if let Some(handle) = pending.take() {
-                handle.clear();
-            }
-        });
+        clear_handle(interval);
+        remove_listener(visibility_listener);
+        clear_timeout(pending_stop_reset);
+        clear_timeout(pending_reset_disarm);
         set_theme_color(THEME_BG);
     });
 
-    let phase_title_text =
-        move || phase_title(started.get(), signals.state.get(), signals.phase_view.get());
+    let locale = ctx.locale;
+    let phase_title_text = move || {
+        phase_title(
+            locale.get(),
+            started.get(),
+            signals.state.get(),
+            signals.phase_view.get(),
+        )
+    };
     let phase_remaining = move || signals.phase_view.get().map_or(0, |view| view.remaining);
     let set_number = move || signals.phase_view.get().map_or(sets, |view| view.set);
     let cycle_number = move || current_cycle(signals.phase_view.get(), cycles_per_set);
@@ -195,7 +209,7 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
                 <div class="session-controls">
                     <button type="button" class="btn-phase-hero" on:click=hero_click>
                         {move || {
-                            let text = hero_text(started.get(), signals.state.get());
+                            let text = hero_text(locale.get(), started.get(), signals.state.get());
                             if started.get() && signals.state.get() != SessionState::Paused {
                                 view! { <IconPause /><span>{text}</span> }.into_any()
                             } else {
@@ -203,12 +217,25 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
                             }
                         }}
                     </button>
+                    <button
+                        type="button"
+                        class="btn-phase-secondary btn-phase-reset"
+                        on:click=reset
+                        disabled=move || !started.get()
+                        aria-disabled=move || (!started.get()).to_string()
+                    >
+                        {move || {
+                            let text = reset_text(locale.get(), confirm_reset.get());
+                            view! { <IconRotateCcw /><span>{text}</span> }
+                        }}
+                    </button>
                     <button type="button" class="btn-phase-secondary" on:click=stop>
                         {move || {
+                            let catalog = locale.get().catalog();
                             if confirm_stop.get() {
-                                view! { <IconSquare /><span>"Confirmer l'arrêt"</span> }.into_any()
+                                view! { <IconSquare /><span>{catalog.confirm_stop}</span> }.into_any()
                             } else {
-                                view! { <IconSquare /><span>"Arrêter"</span> }.into_any()
+                                view! { <IconSquare /><span>{catalog.stop}</span> }.into_any()
                             }
                         }}
                     </button>
@@ -230,15 +257,15 @@ pub fn SessionScreen(timer: Timer) -> impl IntoView {
                 <div class="progress-row-bottom">
                     <div>
                         <p class="progress-metric-value">{move || format_duration(signals.elapsed.get())}</p>
-                        <p class="progress-metric-label">"Écoulé"</p>
+                        <p class="progress-metric-label">{move || locale.get().catalog().elapsed}</p>
                     </div>
                     <div>
                         <p class="progress-metric-value">{format_duration(total_duration)}</p>
-                        <p class="progress-metric-label">"Total"</p>
+                        <p class="progress-metric-label">{move || locale.get().catalog().total}</p>
                     </div>
                     <div>
                         <p class="progress-metric-value">{move || format_duration(signals.remaining_total.get())}</p>
-                        <p class="progress-metric-label">"Restant"</p>
+                        <p class="progress-metric-label">{move || locale.get().catalog().remaining}</p>
                     </div>
                 </div>
             </footer>
@@ -257,6 +284,12 @@ fn advance(
     for event in session.poll_signals() {
         sound.play(event.signal);
     }
+    publish(&session, signals)
+}
+
+/// Publishes the session state to `signals` and to the browser theme color
+/// without delivering any cue. Returns the state published.
+fn publish(session: &Session<BrowserClock>, signals: SessionSignals) -> SessionState {
     let state = session.state();
     let phase = session.current_phase();
     signals.state.set(state);
@@ -287,28 +320,72 @@ fn screen_class(started: bool, state: SessionState, phase: Option<PhaseView>) ->
     }
 }
 
-/// The title above the countdown: `PRÊT` before the start, the phase name
-/// while running, `PAUSE` while paused.
-fn phase_title(started: bool, state: SessionState, phase: Option<PhaseView>) -> &'static str {
+/// The title above the countdown: `ready_title` before the start, the phase
+/// name while running, `paused_title` while paused.
+fn phase_title(
+    locale: Locale,
+    started: bool,
+    state: SessionState,
+    phase: Option<PhaseView>,
+) -> &'static str {
     if !started {
-        return READY_PHASE_TITLE;
+        return locale.catalog().ready_title;
     }
     match state {
-        SessionState::Paused => PAUSED_PHASE_TITLE,
-        _ => phase.map_or("", |view| phase_label(view.kind)),
+        SessionState::Paused => locale.catalog().paused_title,
+        _ => phase.map_or("", |view| phase_label(locale, view.kind)),
     }
 }
 
-/// The text of the hero button: `Démarrer` before the start, then `Pause`
-/// while running and `Reprendre` while paused.
-fn hero_text(started: bool, state: SessionState) -> &'static str {
+/// The text of the hero button: `start` before the start, then `pause`
+/// while running and `resume` while paused.
+fn hero_text(locale: Locale, started: bool, state: SessionState) -> &'static str {
+    let catalog = locale.catalog();
     if !started {
-        "Démarrer"
+        catalog.start
     } else if state == SessionState::Paused {
-        "Reprendre"
+        catalog.resume
     } else {
-        "Pause"
+        catalog.pause
     }
+}
+
+/// The text of the Reset button: `reset`, then `confirm_reset` while the
+/// first tap is armed.
+fn reset_text(locale: Locale, armed: bool) -> &'static str {
+    let catalog = locale.catalog();
+    if armed {
+        catalog.confirm_reset
+    } else {
+        catalog.reset
+    }
+}
+
+/// Stops the repeating tick, if any.
+fn clear_handle(interval: StoredValue<Option<IntervalHandle>>) {
+    interval.update_value(|handle| {
+        if let Some(handle) = handle.take() {
+            handle.clear();
+        }
+    });
+}
+
+/// Removes the window listener, if any.
+fn remove_listener(listener: StoredValue<Option<WindowListenerHandle>>) {
+    listener.update_value(|listener| {
+        if let Some(listener) = listener.take() {
+            listener.remove();
+        }
+    });
+}
+
+/// Cancels the pending timeout, if any.
+fn clear_timeout(pending: StoredValue<Option<TimeoutHandle>>) {
+    pending.update_value(|pending| {
+        if let Some(handle) = pending.take() {
+            handle.clear();
+        }
+    });
 }
 
 /// The cycle shown in the progress row. Phases outside the work and rest
@@ -370,6 +447,7 @@ fn progress_marker_style(phases: &[Phase], elapsed: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::locale::{ENGLISH_CODE, FRENCH_CODE, locale_from_code};
 
     /// A 20 s work phase followed by a 10 s rest phase, 30 s in total.
     fn work_then_rest_phases() -> [Phase; 2] {
@@ -432,9 +510,19 @@ mod tests {
     }
 
     #[test]
-    fn ready_screen_shows_demarrer_and_the_neutral_shell() {
-        assert_eq!(hero_text(false, SessionState::Paused), "Démarrer");
-        assert_eq!(phase_title(false, SessionState::Paused, None), "PRÊT");
+    fn ready_screen_shows_start_and_the_neutral_shell() {
+        let french = locale_from_code(FRENCH_CODE).expect("French code is a known locale code");
+        let english = locale_from_code(ENGLISH_CODE).expect("English code is a known locale code");
+        assert_eq!(hero_text(french, false, SessionState::Paused), "Démarrer");
+        assert_eq!(
+            phase_title(french, false, SessionState::Paused, None),
+            "PRÊT"
+        );
+        assert_eq!(hero_text(english, false, SessionState::Paused), "Start");
+        assert_eq!(
+            phase_title(english, false, SessionState::Paused, None),
+            "READY"
+        );
         assert_eq!(
             screen_class(false, SessionState::Paused, None),
             "session-screen phase-ready"
@@ -442,13 +530,54 @@ mod tests {
     }
 
     #[test]
-    fn started_screen_switches_between_pause_and_reprendre() {
-        assert_eq!(hero_text(true, SessionState::Running), "Pause");
-        assert_eq!(hero_text(true, SessionState::Paused), "Reprendre");
-        assert_eq!(phase_title(true, SessionState::Paused, None), "PAUSE");
+    fn started_screen_switches_between_pause_and_resume() {
+        let french = locale_from_code(FRENCH_CODE).expect("French code is a known locale code");
+        let english = locale_from_code(ENGLISH_CODE).expect("English code is a known locale code");
+        assert_eq!(hero_text(french, true, SessionState::Running), "Pause");
+        assert_eq!(hero_text(french, true, SessionState::Paused), "Reprendre");
+        assert_eq!(
+            phase_title(french, true, SessionState::Paused, None),
+            "PAUSE"
+        );
+        assert_eq!(hero_text(english, true, SessionState::Running), "Pause");
+        assert_eq!(hero_text(english, true, SessionState::Paused), "Resume");
+        assert_eq!(
+            phase_title(english, true, SessionState::Paused, None),
+            "PAUSED"
+        );
         assert_eq!(
             screen_class(true, SessionState::Paused, None),
             "session-screen phase-paused"
+        );
+    }
+
+    #[test]
+    fn reset_button_asks_for_a_second_tap() {
+        let french = locale_from_code(FRENCH_CODE).expect("French code is a known locale code");
+        let english = locale_from_code(ENGLISH_CODE).expect("English code is a known locale code");
+        assert_eq!(reset_text(french, false), "Réinitialiser");
+        assert_eq!(reset_text(french, true), "Confirmer");
+        assert_eq!(reset_text(english, false), "Reset");
+        assert_eq!(reset_text(english, true), "Confirm reset");
+    }
+
+    #[test]
+    fn running_screen_shows_the_phase_label() {
+        let french = locale_from_code(FRENCH_CODE).expect("French code is a known locale code");
+        let english = locale_from_code(ENGLISH_CODE).expect("English code is a known locale code");
+        let rest_between_sets = Some(PhaseView {
+            kind: PhaseKind::RestBetweenSets,
+            remaining: 5,
+            set: 1,
+            cycle: None,
+        });
+        assert_eq!(
+            phase_title(french, true, SessionState::Running, rest_between_sets),
+            "Repos entre sets"
+        );
+        assert_eq!(
+            phase_title(english, true, SessionState::Running, rest_between_sets),
+            "Rest between sets"
         );
     }
 }
